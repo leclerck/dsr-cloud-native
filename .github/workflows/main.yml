@@ -59,11 +59,15 @@ jobs:
             docker pull ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest
             # Parar y eliminar cualquier contenedor previo
             docker stop my-app || true && docker rm my-app || true
-            # Iniciar el contenedor con credenciales AWS (inyectadas desde GitHub Secrets)
+            # Iniciar el contenedor con AWS + Oracle (wallet montado desde EC2)
             docker run -d --name my-app -p 8080:8080 \
               -e AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID }} \
               -e AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }} \
               -e AWS_SESSION_TOKEN=${{ secrets.AWS_SESSION_TOKEN }} \
               -e AWS_REGION=us-east-1 \
+              -e TNS_ADMIN=/app/wallet \
+              -e ORACLE_USER=${{ secrets.ORACLE_USER }} \
+              -e ORACLE_PASSWORD=${{ secrets.ORACLE_PASSWORD }} \
+              -v /home/${{ secrets.USER_SERVER }}/oracle-wallet:/app/wallet:ro \
               ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest
           EOF

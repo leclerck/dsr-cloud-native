@@ -31,3 +31,12 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Oracle wallet / secrets (never commit) ###
+**/Wallet_*/
+**/oracle-wallet/
+*.sso
+*.p12
+ewallet.pem
+keystore.jks
+truststore.jks

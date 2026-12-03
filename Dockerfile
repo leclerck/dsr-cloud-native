@@ -14,6 +14,8 @@ COPY --from=buildstage /app/target/ms-administracion-archivos-1.0.0.jar /app/app
 
 EXPOSE 8080
 
-RUN mkdir -p /app/efs
+RUN mkdir -p /app/efs /app/wallet
+
+# Wallet is mounted at runtime from the EC2 host
 
 CMD ["java", "-jar", "/app/app.jar"]
