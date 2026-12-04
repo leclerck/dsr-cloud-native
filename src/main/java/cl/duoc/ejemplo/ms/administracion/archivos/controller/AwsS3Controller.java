@@ -74,10 +74,11 @@ public class AwsS3Controller {
 			@RequestParam("file") MultipartFile file) {
 
 		try {
+			byte[] content = file.getBytes();
+			String contentType = file.getContentType() != null ? file.getContentType() : "application/octet-stream";
 
-			efsService.saveToEfs(key, file);
-
-			awsS3Service.upload(bucket, key, file);
+			efsService.saveBytes(key, content);
+			awsS3Service.uploadBytes(bucket, key, content, contentType);
 
 			return ResponseEntity.status(HttpStatus.CREATED).build();
 		} catch (Exception e) {

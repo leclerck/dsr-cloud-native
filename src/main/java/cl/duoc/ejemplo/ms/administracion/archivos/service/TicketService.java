@@ -67,8 +67,11 @@ public class TicketService {
 		String key = buildKey(eventId, userId, ticketId);
 
 		try {
-			efsService.saveToEfs(key, file);
-			awsS3Service.upload(bucket, key, file);
+			byte[] content = file.getBytes();
+			String contentType = file.getContentType() != null ? file.getContentType() : PDF_CONTENT_TYPE;
+
+			efsService.saveBytes(key, content);
+			awsS3Service.uploadBytes(bucket, key, content, contentType);
 		} catch (IOException e) {
 			throw new S3UploadException("Error al guardar el ticket en EFS: " + e.getMessage(), e);
 		}
