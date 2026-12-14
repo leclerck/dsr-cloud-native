@@ -43,6 +43,10 @@ public class PdfTicketService {
 				y -= 25;
 				writeLine(contentStream, bodyFont, 14, 50, y, "Venue: " + safe(ticket.getVenue()));
 				y -= 25;
+				writeLine(contentStream, bodyFont, 14, 50, y, "User: " + safe(ticket.getUserName()));
+				y -= 25;
+				writeLine(contentStream, bodyFont, 14, 50, y, "Email: " + safe(ticket.getUserEmail()));
+				y -= 25;
 				writeLine(contentStream, bodyFont, 14, 50, y, "User ID: " + safe(ticket.getUserId()));
 				y -= 25;
 				writeLine(contentStream, bodyFont, 14, 50, y, "Ticket ID: " + safe(ticket.getTicketId()));

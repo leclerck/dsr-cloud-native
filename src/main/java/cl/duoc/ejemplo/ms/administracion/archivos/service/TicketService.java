@@ -2,24 +2,30 @@ package cl.duoc.ejemplo.ms.administracion.archivos.service;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.text.Normalizer;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.EventStatsDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.S3ObjectDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketRequestDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketResponseDto;
+import cl.duoc.ejemplo.ms.administracion.archivos.entity.AppUser;
+import cl.duoc.ejemplo.ms.administracion.archivos.entity.Reservation;
+import cl.duoc.ejemplo.ms.administracion.archivos.entity.Ticket;
 import cl.duoc.ejemplo.ms.administracion.archivos.exception.InvalidFileException;
 import cl.duoc.ejemplo.ms.administracion.archivos.exception.InvalidTicketException;
 import cl.duoc.ejemplo.ms.administracion.archivos.exception.S3UploadException;
+import cl.duoc.ejemplo.ms.administracion.archivos.repository.AppUserRepository;
+import cl.duoc.ejemplo.ms.administracion.archivos.repository.ReservationRepository;
+import cl.duoc.ejemplo.ms.administracion.archivos.repository.TicketRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -33,38 +39,76 @@ public class TicketService {
 	private final PdfTicketService pdfTicketService;
 	private final EfsService efsService;
 	private final AwsS3Service awsS3Service;
+	private final AppUserRepository appUserRepository;
+	private final ReservationRepository reservationRepository;
+	private final TicketRepository ticketRepository;
 
 	@Value("${aws.s3.bucket}")
 	private String bucket;
 
-	public String buildKey(String eventId, String userId, String ticketId) {
-		String normalizedTicketId = ticketId.endsWith(".pdf") ? ticketId : ticketId + ".pdf";
-		return eventId + "/" + userId + "/" + normalizedTicketId;
+	/**
+	 * Sanitizes a display name for use as an S3/EFS path segment:
+	 * strips accents, replaces non-alphanumeric characters with underscores,
+	 * collapses repeats, and trims leading/trailing underscores.
+	 */
+	public String sanitizePathSegment(String name) {
+		if (name == null || name.isBlank()) {
+			return "unknown";
+		}
+		String normalized = Normalizer.normalize(name.trim(), Normalizer.Form.NFD)
+				.replaceAll("\\p{M}+", "");
+		String replaced = normalized.replaceAll("[^A-Za-z0-9]+", "_");
+		String sanitized = replaced.replaceAll("_+", "_").replaceAll("^_|_$", "");
+		return sanitized.isEmpty() ? "unknown" : sanitized;
 	}
 
-	public TicketResponseDto generateAndStore(TicketRequestDto request) {
+	public String buildKey(String eventId, String userName, String ticketId) {
+		String sanitizedName = sanitizePathSegment(userName);
+		String normalizedTicketId = ticketId.endsWith(".pdf") ? ticketId : ticketId + ".pdf";
+		return eventId + "/" + sanitizedName + "/" + normalizedTicketId;
+	}
+
+	@Transactional
+	public List<TicketResponseDto> generateAndStore(TicketRequestDto request) {
 
 		validateTicketRequest(request);
+		int quantity = resolveQuantity(request.getQuantity());
 
-		String key = buildKey(request.getEventId(), request.getUserId(), request.getTicketId());
-		byte[] pdfBytes = pdfTicketService.generateTicketPdf(request);
+		AppUser user = upsertUser(request.getUserId(), request.getUserName(), request.getUserEmail());
+		Reservation reservation = createReservation(user, request.getEventId());
 
-		dualWrite(key, pdfBytes);
+		List<TicketResponseDto> responses = new ArrayList<>(quantity);
+		for (int i = 1; i <= quantity; i++) {
+			String ticketCode = quantity == 1 ? request.getTicketId() : buildTicketCode(request.getTicketId(), i);
+			TicketRequestDto ticketRequest = copyWithTicketId(request, ticketCode);
 
-		return toResponse(key, request);
+			String key = buildKey(ticketRequest.getEventId(), ticketRequest.getUserName(), ticketCode);
+			byte[] pdfBytes = pdfTicketService.generateTicketPdf(ticketRequest);
+			dualWrite(key, pdfBytes);
+
+			Ticket ticket = persistTicket(reservation, ticketRequest, key);
+			responses.add(toResponse(key, ticketRequest, reservation.getId(), ticket.getTicketCode()));
+		}
+
+		return responses;
 	}
 
-	public TicketResponseDto uploadPdf(String eventId, String userId, String ticketId, MultipartFile file) {
+	@Transactional
+	public TicketResponseDto uploadPdf(String eventId, String userId, String userName, String userEmail,
+			String ticketId, MultipartFile file) {
 
-		if (isBlank(eventId) || isBlank(userId) || isBlank(ticketId)) {
-			throw new InvalidTicketException("eventId, userId y ticketId son obligatorios");
+		if (isBlank(eventId) || isBlank(userId) || isBlank(userName) || isBlank(userEmail) || isBlank(ticketId)) {
+			throw new InvalidTicketException("eventId, userId, userName, userEmail y ticketId son obligatorios");
 		}
 
 		if (file == null || file.isEmpty()) {
 			throw new InvalidFileException("El archivo PDF está vacío o es nulo");
 		}
 
-		String key = buildKey(eventId, userId, ticketId);
+		AppUser user = upsertUser(userId, userName, userEmail);
+		Reservation reservation = createReservation(user, eventId);
+
+		String key = buildKey(eventId, userName, ticketId);
 
 		try {
 			byte[] content = file.getBytes();
@@ -76,12 +120,21 @@ public class TicketService {
 			throw new S3UploadException("Error al guardar el ticket en EFS: " + e.getMessage(), e);
 		}
 
-		return TicketResponseDto.builder().eventId(eventId).userId(userId).ticketId(ticketId).s3Key(key).bucket(bucket)
-				.build();
+		TicketRequestDto meta = new TicketRequestDto();
+		meta.setEventId(eventId);
+		meta.setUserId(userId);
+		meta.setUserName(userName);
+		meta.setUserEmail(userEmail);
+		meta.setTicketId(ticketId);
+
+		persistTicket(reservation, meta, key);
+
+		return TicketResponseDto.builder().eventId(eventId).userId(userId).userName(userName).userEmail(userEmail)
+				.ticketId(ticketId).reservationId(reservation.getId()).s3Key(key).bucket(bucket).build();
 	}
 
-	public byte[] downloadTicket(String eventId, String userId, String ticketId) {
-		String key = buildKey(eventId, userId, ticketId);
+	public byte[] downloadTicket(String eventId, String userName, String ticketId) {
+		String key = buildKey(eventId, userName, ticketId);
 		return awsS3Service.downloadAsBytes(bucket, key);
 	}
 
@@ -89,25 +142,48 @@ public class TicketService {
 		return zipObjects(eventId + "/");
 	}
 
-	public byte[] downloadByUser(String eventId, String userId) {
-		return zipObjects(eventId + "/" + userId + "/");
+	public byte[] downloadByUser(String eventId, String userName) {
+		String sanitized = sanitizePathSegment(userName);
+		return zipObjects(eventId + "/" + sanitized + "/");
 	}
 
+	@Transactional
 	public TicketResponseDto updateTicket(TicketRequestDto request) {
 
 		validateTicketRequest(request);
 
-		String key = buildKey(request.getEventId(), request.getUserId(), request.getTicketId());
-		byte[] pdfBytes = pdfTicketService.generateTicketPdf(request);
+		AppUser user = upsertUser(request.getUserId(), request.getUserName(), request.getUserEmail());
 
+		String key = buildKey(request.getEventId(), request.getUserName(), request.getTicketId());
+		byte[] pdfBytes = pdfTicketService.generateTicketPdf(request);
 		dualWrite(key, pdfBytes);
 
-		return toResponse(key, request);
+		Ticket ticket = ticketRepository.findByEventIdAndTicketCode(request.getEventId(), request.getTicketId())
+				.orElse(null);
+
+		Long reservationId;
+		if (ticket != null) {
+			ticket.setEventName(request.getEventName());
+			ticket.setEventDate(request.getEventDate());
+			ticket.setVenue(request.getVenue());
+			ticket.setZone(request.getZone());
+			ticket.setPrice(request.getPrice());
+			ticket.setStorageKey(key);
+			ticketRepository.save(ticket);
+			reservationId = ticket.getReservation().getId();
+		} else {
+			Reservation reservation = createReservation(user, request.getEventId());
+			persistTicket(reservation, request, key);
+			reservationId = reservation.getId();
+		}
+
+		return toResponse(key, request, reservationId, request.getTicketId());
 	}
 
-	public void deleteTicket(String eventId, String userId, String ticketId) {
+	@Transactional
+	public void deleteTicket(String eventId, String userName, String ticketId) {
 
-		String key = buildKey(eventId, userId, ticketId);
+		String key = buildKey(eventId, userName, ticketId);
 		awsS3Service.deleteObject(bucket, key);
 
 		try {
@@ -115,32 +191,49 @@ public class TicketService {
 		} catch (IOException e) {
 			log.warn("No se pudo eliminar el ticket de EFS ({}): {}", key, e.getMessage());
 		}
+
+		ticketRepository.findByStorageKey(key)
+				.or(() -> ticketRepository.findByEventIdAndTicketCode(eventId, normalizeTicketCode(ticketId)))
+				.ifPresent(ticketRepository::delete);
 	}
 
 	public List<EventStatsDto> statsByEvent() {
-
-		List<S3ObjectDto> objects = awsS3Service.listObjects(bucket);
-		Map<String, Long> counts = new LinkedHashMap<>();
-
-		for (S3ObjectDto object : objects) {
-			String key = object.getKey();
-			if (key == null || !key.endsWith(".pdf") || !key.contains("/")) {
-				continue;
-			}
-			String eventId = key.substring(0, key.indexOf('/'));
-			counts.merge(eventId, 1L, Long::sum);
-		}
-
+		List<Object[]> rows = ticketRepository.countGroupedByEventId();
 		List<EventStatsDto> stats = new ArrayList<>();
-		counts.forEach((eventId, count) -> stats.add(new EventStatsDto(eventId, count)));
+		for (Object[] row : rows) {
+			String eventId = (String) row[0];
+			long count = ((Number) row[1]).longValue();
+			stats.add(new EventStatsDto(eventId, count));
+		}
 		return stats;
 	}
 
 	public EventStatsDto statsForEvent(String eventId) {
-
-		List<S3ObjectDto> objects = awsS3Service.listObjectsByPrefix(bucket, eventId + "/");
-		long count = objects.stream().filter(obj -> obj.getKey() != null && obj.getKey().endsWith(".pdf")).count();
+		long count = ticketRepository.countByEventId(eventId);
 		return new EventStatsDto(eventId, count);
+	}
+
+	private AppUser upsertUser(String userId, String userName, String userEmail) {
+		return appUserRepository.findByEmail(userEmail).map(existing -> {
+			existing.setName(userName);
+			if (!isBlank(userId)) {
+				existing.setUserId(userId);
+			}
+			return appUserRepository.save(existing);
+		}).orElseGet(() -> appUserRepository.save(AppUser.builder().userId(userId).name(userName).email(userEmail)
+				.build()));
+	}
+
+	private Reservation createReservation(AppUser user, String eventId) {
+		return reservationRepository.save(Reservation.builder().user(user).eventId(eventId).build());
+	}
+
+	private Ticket persistTicket(Reservation reservation, TicketRequestDto request, String storageKey) {
+		Ticket ticket = Ticket.builder().reservation(reservation).ticketCode(normalizeTicketCode(request.getTicketId()))
+				.eventId(request.getEventId()).eventName(request.getEventName()).eventDate(request.getEventDate())
+				.venue(request.getVenue()).zone(request.getZone()).price(request.getPrice()).storageKey(storageKey)
+				.build();
+		return ticketRepository.save(ticket);
 	}
 
 	private void dualWrite(String key, byte[] pdfBytes) {
@@ -201,6 +294,12 @@ public class TicketService {
 		if (isBlank(request.getUserId())) {
 			throw new InvalidTicketException("userId es obligatorio");
 		}
+		if (isBlank(request.getUserName())) {
+			throw new InvalidTicketException("userName es obligatorio");
+		}
+		if (isBlank(request.getUserEmail())) {
+			throw new InvalidTicketException("userEmail es obligatorio");
+		}
 		if (isBlank(request.getTicketId())) {
 			throw new InvalidTicketException("ticketId es obligatorio");
 		}
@@ -212,10 +311,46 @@ public class TicketService {
 		}
 	}
 
-	private TicketResponseDto toResponse(String key, TicketRequestDto request) {
+	private int resolveQuantity(Integer quantity) {
+		if (quantity == null || quantity < 1) {
+			return 1;
+		}
+		return quantity;
+	}
+
+	private String buildTicketCode(String baseTicketId, int index) {
+		String base = normalizeTicketCode(baseTicketId);
+		return index == 1 ? base : base + "_" + index;
+	}
+
+	private String normalizeTicketCode(String ticketId) {
+		if (ticketId == null) {
+			return null;
+		}
+		return ticketId.endsWith(".pdf") ? ticketId.substring(0, ticketId.length() - 4) : ticketId;
+	}
+
+	private TicketRequestDto copyWithTicketId(TicketRequestDto source, String ticketCode) {
+		TicketRequestDto copy = new TicketRequestDto();
+		copy.setEventId(source.getEventId());
+		copy.setEventName(source.getEventName());
+		copy.setEventDate(source.getEventDate());
+		copy.setVenue(source.getVenue());
+		copy.setUserId(source.getUserId());
+		copy.setUserName(source.getUserName());
+		copy.setUserEmail(source.getUserEmail());
+		copy.setTicketId(ticketCode);
+		copy.setZone(source.getZone());
+		copy.setPrice(source.getPrice());
+		copy.setQuantity(1);
+		return copy;
+	}
+
+	private TicketResponseDto toResponse(String key, TicketRequestDto request, Long reservationId, String ticketCode) {
 		return TicketResponseDto.builder().eventId(request.getEventId()).eventName(request.getEventName())
 				.eventDate(request.getEventDate()).venue(request.getVenue()).userId(request.getUserId())
-				.ticketId(request.getTicketId()).zone(request.getZone()).price(request.getPrice()).s3Key(key)
+				.userName(request.getUserName()).userEmail(request.getUserEmail()).ticketId(ticketCode)
+				.zone(request.getZone()).price(request.getPrice()).reservationId(reservationId).s3Key(key)
 				.bucket(bucket).build();
 	}
 

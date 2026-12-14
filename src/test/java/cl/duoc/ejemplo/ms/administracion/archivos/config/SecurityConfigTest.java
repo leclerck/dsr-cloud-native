@@ -60,7 +60,7 @@ class SecurityConfigTest {
 	@Test
 	void whenPostWithJwtAndNoCsrf_thenReturnsCreated() throws Exception {
 		when(ticketService.generateAndStore(any(TicketRequestDto.class)))
-				.thenReturn(new TicketResponseDto());
+				.thenReturn(List.of(new TicketResponseDto()));
 
 		mockMvc.perform(post("/tickets")
 				.with(jwt())

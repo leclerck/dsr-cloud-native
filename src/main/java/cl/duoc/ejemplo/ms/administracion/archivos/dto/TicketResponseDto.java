@@ -16,9 +16,12 @@ public class TicketResponseDto {
 	private String eventDate;
 	private String venue;
 	private String userId;
+	private String userName;
+	private String userEmail;
 	private String ticketId;
 	private String zone;
 	private Double price;
+	private Long reservationId;
 	private String s3Key;
 	private String bucket;
 }

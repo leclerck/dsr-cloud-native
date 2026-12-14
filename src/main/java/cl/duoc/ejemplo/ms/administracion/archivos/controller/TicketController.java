@@ -30,26 +30,39 @@ public class TicketController {
 
 	private final TicketService ticketService;
 
+	/**
+	 * Genera y almacena uno o más tickets (quantity, default 1).
+	 * Persiste usuario, reserva y tickets en Oracle; PDF en S3/EFS bajo
+	 * {eventId}/{sanitizedUserName}/{ticketId}.pdf
+	 */
 	@PostMapping
-	public ResponseEntity<TicketResponseDto> generateTicket(@RequestBody TicketRequestDto request) {
+	public ResponseEntity<List<TicketResponseDto>> generateTicket(@RequestBody TicketRequestDto request) {
 
-		TicketResponseDto response = ticketService.generateAndStore(request);
+		List<TicketResponseDto> response = ticketService.generateAndStore(request);
 		return ResponseEntity.status(HttpStatus.CREATED).body(response);
 	}
 
+	/**
+	 * Sube un PDF existente. userName se usa (sanitizado) en la ruta S3/EFS.
+	 */
 	@PostMapping("/upload")
 	public ResponseEntity<TicketResponseDto> uploadTicket(@RequestParam String eventId, @RequestParam String userId,
-			@RequestParam String ticketId, @RequestParam("file") MultipartFile file) {
+			@RequestParam String userName, @RequestParam String userEmail, @RequestParam String ticketId,
+			@RequestParam("file") MultipartFile file) {
 
-		TicketResponseDto response = ticketService.uploadPdf(eventId, userId, ticketId, file);
+		TicketResponseDto response = ticketService.uploadPdf(eventId, userId, userName, userEmail, ticketId, file);
 		return ResponseEntity.status(HttpStatus.CREATED).body(response);
 	}
 
-	@GetMapping("/{eventId}/{userId}/{ticketId}")
-	public ResponseEntity<byte[]> downloadTicket(@PathVariable String eventId, @PathVariable String userId,
+	/**
+	 * Descarga un ticket. El segmento userName se sanitiza igual que al guardar
+	 * (espacios/acentos → guiones bajos).
+	 */
+	@GetMapping("/{eventId}/{userName}/{ticketId}")
+	public ResponseEntity<byte[]> downloadTicket(@PathVariable String eventId, @PathVariable String userName,
 			@PathVariable String ticketId) {
 
-		byte[] pdf = ticketService.downloadTicket(eventId, userId, ticketId);
+		byte[] pdf = ticketService.downloadTicket(eventId, userName, ticketId);
 		String filename = ticketId.endsWith(".pdf") ? ticketId : ticketId + ".pdf";
 
 		return ResponseEntity.ok()
@@ -67,14 +80,18 @@ public class TicketController {
 				.contentType(MediaType.parseMediaType("application/zip")).body(zip);
 	}
 
-	@GetMapping("/event/{eventId}/user/{userId}")
-	public ResponseEntity<byte[]> downloadByUser(@PathVariable String eventId, @PathVariable String userId) {
+	/**
+	 * ZIP de tickets de un usuario en un evento. userName se sanitiza como en S3.
+	 */
+	@GetMapping("/event/{eventId}/user/{userName}")
+	public ResponseEntity<byte[]> downloadByUser(@PathVariable String eventId, @PathVariable String userName) {
 
-		byte[] zip = ticketService.downloadByUser(eventId, userId);
+		byte[] zip = ticketService.downloadByUser(eventId, userName);
+		String sanitized = ticketService.sanitizePathSegment(userName);
 
 		return ResponseEntity.ok()
 				.header(HttpHeaders.CONTENT_DISPOSITION,
-						"attachment; filename=\"" + eventId + "-" + userId + "-tickets.zip\"")
+						"attachment; filename=\"" + eventId + "-" + sanitized + "-tickets.zip\"")
 				.contentType(MediaType.parseMediaType("application/zip")).body(zip);
 	}
 
@@ -85,11 +102,14 @@ public class TicketController {
 		return ResponseEntity.ok(response);
 	}
 
-	@DeleteMapping("/{eventId}/{userId}/{ticketId}")
-	public ResponseEntity<Void> deleteTicket(@PathVariable String eventId, @PathVariable String userId,
+	/**
+	 * Elimina el ticket de S3/EFS y Oracle. La reserva y el usuario se conservan.
+	 */
+	@DeleteMapping("/{eventId}/{userName}/{ticketId}")
+	public ResponseEntity<Void> deleteTicket(@PathVariable String eventId, @PathVariable String userName,
 			@PathVariable String ticketId) {
 
-		ticketService.deleteTicket(eventId, userId, ticketId);
+		ticketService.deleteTicket(eventId, userName, ticketId);
 		return ResponseEntity.noContent().build();
 	}
 
