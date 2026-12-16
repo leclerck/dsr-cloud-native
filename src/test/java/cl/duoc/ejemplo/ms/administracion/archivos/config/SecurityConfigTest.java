@@ -19,6 +19,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.MockMvc;
 
 import cl.duoc.ejemplo.ms.administracion.archivos.controller.TicketController;
+import cl.duoc.ejemplo.ms.administracion.archivos.dto.StatsSummaryDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketRequestDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketResponseDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.service.TicketService;
@@ -51,7 +52,7 @@ class SecurityConfigTest {
 
 	@Test
 	void whenAuthenticatedWithJwt_thenReturnsOk() throws Exception {
-		when(ticketService.statsByEvent()).thenReturn(List.of());
+		when(ticketService.statsByEvent()).thenReturn(new StatsSummaryDto(0, 0, 0, List.of()));
 
 		mockMvc.perform(get("/tickets/stats").with(jwt()))
 				.andExpect(status().isOk());

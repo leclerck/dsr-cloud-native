@@ -3,8 +3,11 @@ package cl.duoc.ejemplo.ms.administracion.archivos.service;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.text.Normalizer;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -14,7 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.EventStatsDto;
+import cl.duoc.ejemplo.ms.administracion.archivos.dto.ReservationStatsDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.S3ObjectDto;
+import cl.duoc.ejemplo.ms.administracion.archivos.dto.StatsSummaryDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketRequestDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketResponseDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.entity.AppUser;
@@ -197,20 +202,40 @@ public class TicketService {
 				.ifPresent(ticketRepository::delete);
 	}
 
-	public List<EventStatsDto> statsByEvent() {
-		List<Object[]> rows = ticketRepository.countGroupedByEventId();
-		List<EventStatsDto> stats = new ArrayList<>();
+	@Transactional(readOnly = true)
+	public StatsSummaryDto statsByEvent() {
+		List<Object[]> rows = reservationRepository.findAllReservationStats();
+
+		Map<String, List<ReservationStatsDto>> byEvent = new LinkedHashMap<>();
 		for (Object[] row : rows) {
 			String eventId = (String) row[0];
-			long count = ((Number) row[1]).longValue();
-			stats.add(new EventStatsDto(eventId, count));
+			byEvent.computeIfAbsent(eventId, k -> new ArrayList<>()).add(toReservationStats(row));
 		}
-		return stats;
+
+		List<EventStatsDto> events = new ArrayList<>(byEvent.size());
+		byEvent.forEach((eventId, reservations) -> events.add(toEventStats(eventId, reservations)));
+
+		long totalReservations = events.stream().mapToLong(EventStatsDto::getTotalReservations).sum();
+		long totalTickets = events.stream().mapToLong(EventStatsDto::getTotalTickets).sum();
+
+		return new StatsSummaryDto(events.size(), totalReservations, totalTickets, events);
 	}
 
+	@Transactional(readOnly = true)
 	public EventStatsDto statsForEvent(String eventId) {
-		long count = ticketRepository.countByEventId(eventId);
-		return new EventStatsDto(eventId, count);
+		List<ReservationStatsDto> reservations = reservationRepository.findReservationStatsByEventId(eventId).stream()
+				.map(this::toReservationStats).toList();
+		return toEventStats(eventId, reservations);
+	}
+
+	private ReservationStatsDto toReservationStats(Object[] row) {
+		return new ReservationStatsDto(((Number) row[1]).longValue(), (String) row[2], (Instant) row[3],
+				((Number) row[4]).longValue());
+	}
+
+	private EventStatsDto toEventStats(String eventId, List<ReservationStatsDto> reservations) {
+		long totalTickets = reservations.stream().mapToLong(ReservationStatsDto::getTicketCount).sum();
+		return new EventStatsDto(eventId, reservations.size(), totalTickets, reservations);
 	}
 
 	private AppUser upsertUser(String userId, String userName, String userEmail) {

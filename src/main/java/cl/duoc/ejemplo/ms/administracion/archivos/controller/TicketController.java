@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.EventStatsDto;
+import cl.duoc.ejemplo.ms.administracion.archivos.dto.StatsSummaryDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketRequestDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.dto.TicketResponseDto;
 import cl.duoc.ejemplo.ms.administracion.archivos.service.TicketService;
@@ -114,7 +115,7 @@ public class TicketController {
 	}
 
 	@GetMapping("/stats")
-	public ResponseEntity<List<EventStatsDto>> statsByEvent() {
+	public ResponseEntity<StatsSummaryDto> statsByEvent() {
 		return ResponseEntity.ok(ticketService.statsByEvent());
 	}
 
