@@ -57,10 +57,29 @@ jobs:
             echo ${{ secrets.DOCKERHUB_TOKEN }} | docker login -u ${{ secrets.DOCKERHUB_USERNAME }} --password-stdin
             # Descargar la última versión de la imagen
             docker pull ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest
+            # Red compartida para que la app llegue a RabbitMQ por nombre (rabbitmq)
+            docker network inspect app-net >/dev/null 2>&1 || docker network create app-net
+            # RabbitMQ: se crea una sola vez; los datos persisten en el volumen rabbitmq_data.
+            # Las credenciales solo se aplican al crear el volumen por primera vez.
+            if docker inspect rabbitmq >/dev/null 2>&1; then
+              docker start rabbitmq || true
+              docker network connect app-net rabbitmq >/dev/null 2>&1 || true
+            else
+              docker run -d --name rabbitmq --network app-net --restart unless-stopped \
+                -p 15672:15672 \
+                -e RABBITMQ_DEFAULT_USER=${{ secrets.RABBITMQ_USER || 'guest' }} \
+                -e RABBITMQ_DEFAULT_PASS=${{ secrets.RABBITMQ_PASSWORD || 'guest' }} \
+                -v rabbitmq_data:/var/lib/rabbitmq \
+                rabbitmq:3.13-management
+            fi
             # Parar y eliminar cualquier contenedor previo
             docker stop my-app || true && docker rm my-app || true
-            # Iniciar el contenedor con AWS + Oracle (wallet montado desde EC2)
-            docker run -d --name my-app -p 8080:8080 \
+            # Iniciar el contenedor con AWS + Oracle (wallet montado desde EC2) + RabbitMQ
+            docker run -d --name my-app --network app-net --restart unless-stopped -p 8080:8080 \
+              -e RABBITMQ_HOST=rabbitmq \
+              -e RABBITMQ_PORT=5672 \
+              -e RABBITMQ_USER=${{ secrets.RABBITMQ_USER || 'guest' }} \
+              -e RABBITMQ_PASSWORD=${{ secrets.RABBITMQ_PASSWORD || 'guest' }} \
               -e AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID }} \
               -e AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }} \
               -e AWS_SESSION_TOKEN=${{ secrets.AWS_SESSION_TOKEN }} \
