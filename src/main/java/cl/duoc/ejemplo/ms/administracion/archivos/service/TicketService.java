@@ -12,6 +12,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -28,6 +29,7 @@ import cl.duoc.ejemplo.ms.administracion.archivos.entity.Ticket;
 import cl.duoc.ejemplo.ms.administracion.archivos.exception.InvalidFileException;
 import cl.duoc.ejemplo.ms.administracion.archivos.exception.InvalidTicketException;
 import cl.duoc.ejemplo.ms.administracion.archivos.exception.S3UploadException;
+import cl.duoc.ejemplo.ms.administracion.archivos.messaging.producer.TicketCreatedEvent;
 import cl.duoc.ejemplo.ms.administracion.archivos.repository.AppUserRepository;
 import cl.duoc.ejemplo.ms.administracion.archivos.repository.ReservationRepository;
 import cl.duoc.ejemplo.ms.administracion.archivos.repository.TicketRepository;
@@ -47,6 +49,7 @@ public class TicketService {
 	private final AppUserRepository appUserRepository;
 	private final ReservationRepository reservationRepository;
 	private final TicketRepository ticketRepository;
+	private final ApplicationEventPublisher eventPublisher;
 
 	@Value("${aws.s3.bucket}")
 	private String bucket;
@@ -92,7 +95,9 @@ public class TicketService {
 			dualWrite(key, pdfBytes);
 
 			Ticket ticket = persistTicket(reservation, ticketRequest, key);
-			responses.add(toResponse(key, ticketRequest, reservation.getId(), ticket.getTicketCode()));
+			TicketResponseDto response = toResponse(key, ticketRequest, reservation.getId(), ticket.getTicketCode());
+			responses.add(response);
+			eventPublisher.publishEvent(new TicketCreatedEvent(response));
 		}
 
 		return responses;
